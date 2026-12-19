@@ -13,7 +13,6 @@ from .worker import FixtureAgent, Rejected
 class ToolPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sys.addaudithook(offline)
         cls.agent = FixtureAgent(
             ExecutionRequest(
                 profile="soc-tool-test",
@@ -30,9 +29,7 @@ class ToolPolicy(unittest.TestCase):
 
     def invoke(self, name="test.echo", arguments='{"value":"fixture"}'):
         fn = SimpleNamespace(name=name, arguments=arguments)
-        self.agent._execute_tool_calls(
-            SimpleNamespace(tool_calls=[SimpleNamespace(function=fn)]), [], "fixture"
-        )
+        self.agent._execute_tool_calls(SimpleNamespace(tool_calls=[SimpleNamespace(function=fn)]), [], "fixture")
 
     def test_denied(self):
         with self.assertRaisesRegex(Rejected, "denied"):
@@ -74,5 +71,51 @@ class ToolPolicy(unittest.TestCase):
             socket.getaddrinfo("offline.invalid", 80)
 
 
+class NativeRoutes(unittest.TestCase):
+    def test_native_routes(self):
+        import asyncio
+
+        asyncio.run(self.routes())
+
+    async def routes(self):
+        import secrets
+
+        from aiohttp.test_utils import make_mocked_request
+        from gateway.config import PlatformConfig
+        from gateway.platforms.api_server import APIServerAdapter
+
+        key = secrets.token_hex(24)
+        adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": key}))
+        routes = {path: (method, handler) for method, path, handler in adapter._http_route_table()}
+        for path in (
+            "/health",
+            "/health/detailed",
+            "/v1/models",
+            "/v1/toolsets",
+            "/v1/capabilities",
+            "/v1/chat/completions",
+            "/v1/responses",
+            "/v1/runs",
+            "/v1/runs/{run_id}",
+            "/v1/runs/{run_id}/events",
+            "/v1/runs/{run_id}/stop",
+        ):
+            method, handler = routes[path]
+            with self.subTest(path=path):
+                req = make_mocked_request(method, path, match_info={"run_id": "fixture"})
+                self.assertEqual((await handler(req)).status, 200 if path == "/health" else 401)
+                if path in {"/v1/chat/completions", "/v1/responses", "/v1/runs"}:
+                    req = make_mocked_request(method, path, headers={"Authorization": "Bearer " + key})
+                    req.json = unittest.mock.AsyncMock(return_value={})
+                    self.assertEqual((await handler(req)).status, 400)
+                if path == "/v1/toolsets":
+                    req = make_mocked_request(method, path, headers={"Authorization": "Bearer " + key})
+                    self.assertEqual((await handler(req)).status, 200)
+        from gateway.platforms.api_server_drain import close_owned_stores
+
+        close_owned_stores(adapter)
+
+
 if __name__ == "__main__":
+    sys.addaudithook(offline)
     unittest.main()

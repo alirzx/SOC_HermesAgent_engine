@@ -56,6 +56,13 @@ def application(key):
             app.router.add_route(method, path, handler)
     slot = asyncio.Lock()
 
+    async def close_stores(_app):
+        from gateway.platforms.api_server_drain import close_owned_stores
+
+        close_owned_stores(adapter)
+
+    app.on_cleanup.append(close_stores)
+
     async def capabilities(http):
         original = await adapter._handle_capabilities(http)
         if original.status != 200:
