@@ -116,6 +116,31 @@ class NativeRoutes(unittest.TestCase):
         close_owned_stores(adapter)
 
 
+class WorkerLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_crash_and_cancel(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from aiohttp.web import HTTPBadGateway
+
+        from .server import run_worker
+
+        request = Mock()
+        request.model_dump_json.return_value = "{}"
+        crashed = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", b"")))
+        pending = Mock(returncode=None, communicate=AsyncMock(side_effect=asyncio.CancelledError), wait=AsyncMock())
+        with patch("asyncio.create_subprocess_exec", side_effect=[crashed, pending]) as spawn:
+            with self.assertRaises(HTTPBadGateway):
+                await run_worker(request)
+            crashed.kill.assert_not_called()
+            self.assertEqual(spawn.await_count, 1)
+            with self.assertRaises(asyncio.CancelledError):
+                await run_worker(request)
+            pending.kill.assert_called_once()
+            pending.wait.assert_awaited_once()
+            self.assertEqual(spawn.await_count, 2)
+
+
 if __name__ == "__main__":
     sys.addaudithook(offline)
     unittest.main()
