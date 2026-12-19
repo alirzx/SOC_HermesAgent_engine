@@ -15,7 +15,7 @@ def offline(event, args):
 
 
 if __name__ == "__main__":
-    import runpy
-
     sys.addaudithook(offline)
-    runpy.run_module("soc_engine.worker", run_name="__main__")
+    from .worker import main
+
+    main()

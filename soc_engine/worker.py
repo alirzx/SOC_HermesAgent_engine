@@ -17,6 +17,7 @@ from .contract import (
     ToolResult,
     UsageRecord,
 )
+from .v2 import VERSION, Attempt
 
 
 class Rejected(BaseException):
@@ -26,30 +27,36 @@ class Rejected(BaseException):
 class FixtureAgent(AIAgent):
     def __init__(self, request):
         self.request = request
-        self.policy = PROFILES[request.profile]
+        v2 = isinstance(request, Attempt)
+        self.policy = None if v2 else PROFILES[request.profile]
         self.calls = self.echoes = 0
-        self.system = "\n\n".join(m.content for m in request.messages[:-1])
+        self.system = "\n\n".join(
+            m.content for m in (request.messages[:2] if v2 else request.messages[:-1])
+        )
         super().__init__(
             provider="custom",
             base_url="http://127.0.0.1:1/v1",
             api_key="fixture",
             model="fixture-" + request.role,
-            max_iterations=self.policy.attempts,
+            max_iterations=1 if v2 else self.policy.attempts,
             enabled_toolsets=[],
             skip_memory=True,
             skip_context_files=True,
             skip_background_review=True,
             quiet_mode=True,
             max_tokens=request.options.max_tokens,
-            request_overrides={"temperature": request.options.temperature},
-            run_budget_seconds=request.budget.timeout_ms / 1000,
+            request_overrides={"temperature": request.options.temperature}
+            if request.options.temperature is not None
+            else {},
+            run_budget_seconds=(request.timeout_ms if v2 else request.budget.timeout_ms)
+            / 1000,
         )
         self._api_max_retries = 1
         self.compression_enabled = False
         self._disable_streaming = True
         self.tools = []
         self.valid_tool_names = set()
-        if self.policy.tools:
+        if self.policy and self.policy.tools:
             schema = {
                 "name": "test.echo",
                 "description": "Echo one fixture",
@@ -111,7 +118,7 @@ class FixtureAgent(AIAgent):
         message = {"role": "assistant", "content": "Synthetic summary"}
         if self.policy.mode == ExecutionMode.STRUCTURED:
             message["content"] = '{"classification":"synthetic","confidence":0.75}'
-        if self.policy.tools:
+        if self.policy and self.policy.tools:
             if self.calls == 1:
                 message = {
                     "role": "assistant",
@@ -189,7 +196,13 @@ def execute(req):
     )
 
 
-if __name__ == "__main__":
+def main():
     with redirect_stdout(sys.stderr):
-        result = execute(ExecutionRequest.model_validate_json(sys.stdin.buffer.read()))
+        raw = sys.stdin.buffer.read()
+        if json.loads(raw).get("version") == VERSION:
+            from .attempt import execute as execute_attempt
+
+            result = execute_attempt(Attempt.model_validate_json(raw))
+        else:
+            result = execute(ExecutionRequest.model_validate_json(raw))
     print(result.model_dump_json())

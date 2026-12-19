@@ -9,6 +9,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import v2
 from .contract import PROFILES, ExecutionRequest, ExecutionResult
 
 
@@ -36,7 +37,9 @@ async def run_worker(request):
             output, _ = await proc.communicate(request.model_dump_json().encode())
             if proc.returncode:
                 raise web.HTTPBadGateway()
-            return ExecutionResult.model_validate_json(output)
+            return (
+                v2.Result if isinstance(request, v2.Attempt) else ExecutionResult
+            ).model_validate_json(output)
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -49,12 +52,20 @@ def application(key):
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
 
-    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": key, "model_name": "fixture-summary"}))
-    app = web.Application(client_max_size=128 * 1024)
+    adapter = APIServerAdapter(
+        PlatformConfig(
+            enabled=True, extra={"key": key, "model_name": "fixture-summary"}
+        )
+    )
+    app = web.Application(client_max_size=1024 * 1024)
     for method, path, handler in adapter._http_route_table():
         if path in {"/health", "/health/detailed", "/v1/models"}:
             app.router.add_route(method, path, handler)
-    slot = asyncio.Lock()
+    capacity = int(os.getenv("SOC_ENGINE_CONCURRENCY", "1"))
+    if not 1 <= capacity <= 8:
+        raise ValueError("invalid concurrency")
+    slot = asyncio.Semaphore(capacity)
+    recent = {}
 
     async def close_stores(_app):
         from gateway.platforms.api_server_drain import close_owned_stores
@@ -75,6 +86,11 @@ def application(key):
             "profiles": sorted(PROFILES),
             "synthetic": True,
         }
+        data["soc_v2"] = {
+            "version": v2.VERSION,
+            "profiles": sorted(v2.PROFILES),
+            "synthetic": True,
+        }
         return web.json_response(data)
 
     async def turn(http):
@@ -83,22 +99,42 @@ def application(key):
             return denied
         try:
             body = await http.read()
-            request = ExecutionRequest.model_validate_json(body)
-            if len(request.messages) != 3 or set(json.loads(body)) != set(ExecutionRequest.model_fields):
+            raw = json.loads(body)
+            if not isinstance(raw, dict):
                 raise ValueError
+            if raw.get("version") == v2.VERSION:
+                request = v2.Attempt.model_validate_json(body)
+                key_id = request.attempt_id
+                deadline = request.timeout_ms / 1000
+            else:
+                request = ExecutionRequest.model_validate_json(body)
+                if len(request.messages) != 3 or set(raw) != set(
+                    ExecutionRequest.model_fields
+                ):
+                    raise ValueError
+                key_id = request.run_id
+                deadline = request.budget.timeout_ms / 1000
         except ValueError:
             raise web.HTTPBadRequest() from None
-        if slot.locked():
+        now = asyncio.get_running_loop().time()
+        while recent and next(iter(recent.values())) <= now:
+            recent.pop(next(iter(recent)))
+        if key_id in recent:
+            raise web.HTTPConflict()
+        if slot.locked() or len(recent) >= 8192:
             raise web.HTTPTooManyRequests()
         async with slot:
+            recent[key_id] = now + 900
             try:
-                async with asyncio.timeout(request.budget.timeout_ms / 1000):
+                async with asyncio.timeout(deadline):
                     result = await run_worker(request)
             except TimeoutError:
                 raise web.HTTPGatewayTimeout() from None
             except ValueError:
                 raise web.HTTPBadGateway() from None
-        return web.Response(text=result.model_dump_json(), content_type="application/json")
+        return web.Response(
+            text=result.model_dump_json(), content_type="application/json"
+        )
 
     app.router.add_get("/v1/capabilities", capabilities)
     app.router.add_post("/v1/soc/execute", turn)
