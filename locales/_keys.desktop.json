@@ -4226,6 +4226,8 @@
     "redesign.routines.runColumns.when",
     "redesign.routines.runLimit",
     "redesign.routines.runLimitHint",
+    "redesign.routines.runNowRun",
+    "redesign.routines.runNowUnidentified",
     "redesign.routines.runningNow",
     "redesign.routines.runs",
     "redesign.routines.runsOnce",
