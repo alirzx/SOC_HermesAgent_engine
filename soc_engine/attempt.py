@@ -21,6 +21,8 @@ def synthetic_text(profile):
         return json.dumps(
             {"summary": "Synthetic assessment", "confidence": 0.55, "searches": []}
         )
+    if profile == "persian":
+        return "# گزارش رخداد آزمایشی"
     if profile == "report":
         return "# Synthetic report\n\nNo verified activity in the supplied fixture."
     return "Synthetic " + profile
@@ -33,6 +35,10 @@ class SingleAttempt(FixtureAgent):
         expected = [("system", self.system)] + [
             (m.role, m.content) for m in self.request.messages[2:]
         ]
+        # Restore only outer whitespace trimmed during turn assembly.
+        for message, (role, content) in zip(api_kwargs["messages"], expected):
+            if message["role"] == role and message["content"] == content.strip():
+                message["content"] = content
         actual = [(m["role"], m["content"]) for m in api_kwargs["messages"]]
         if (
             actual != expected
