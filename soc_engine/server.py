@@ -142,7 +142,7 @@ def application(key):
 
 
 if __name__ == "__main__":
-    key = Path(os.environ["SOC_ENGINE_KEY_FILE"]).read_text().strip()
+    key = Path(os.environ["SOC_ENGINE_KEY_FILE"]).read_text(encoding="ascii").strip()
     host = os.getenv("SOC_ENGINE_BIND", "127.0.0.1")
     if host not in {"127.0.0.1", "0.0.0.0"}:
         raise ValueError("unsupported bind address")
@@ -153,5 +153,6 @@ if __name__ == "__main__":
             host=host,
             port=8097,
             handler_cancellation=True,
+            shutdown_timeout=15,
             access_log=None,
         )
