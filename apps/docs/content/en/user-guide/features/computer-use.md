@@ -5,11 +5,10 @@ sidebar_position: 16
 
 # Computer Use
 
-Hermes Agent can drive your desktop — clicking, typing, scrolling,
-dragging — in the **background** on **macOS, Windows, and Linux**. Your
-cursor doesn't move, keyboard focus doesn't change, and your virtual
-desktops / Spaces don't switch on you. You and the agent co-work on the
-same machine.
+Hermes Agent can click, type, scroll and drag on **macOS, Windows and Linux**.
+Notebook programs use the foreground by default and can move your pointer
+or change focus. Individual actions try background delivery first, which
+lets you keep working when the application supports it.
 
 Unlike most computer-use integrations, this works with **any tool-capable
 model** — Claude, GPT, Gemini, or an open model on a local
@@ -38,6 +37,72 @@ real OS cursor.
 For the underlying contract — *why* background mode matters, the
 no-foreground invariant, click-dispatch internals — see
 **[cua.ai/docs/explanation/the-no-foreground-contract](https://cua.ai/docs/explanation/the-no-foreground-contract)**.
+
+## Working through a sequence
+
+Hermes can group up to 16 ordinary inputs on one captured window with
+`action: "run_steps"`. Each step has an `action` and its normal arguments.
+The device, window and delivery mode belong to the whole call. Hermes checks
+all the steps and requests the usual permissions **before** the first input.
+A refusal or failed input stops the sequence. Earlier inputs are not rolled
+back. Check the screen before continuing; never replay the whole sequence
+just because the last step failed.
+
+### Desktop notebook
+
+For a dedicated local session, start `hermes chat -t computer_use`. In a fresh
+interactive session with one unambiguous device, Hermes can include the first
+window image with your first message. If you do not want an opening screenshot,
+use a regular chat instead. Mixed sessions, resumed chats, and one-shot queries
+wait for an explicit tool call. On supported drivers the model gets the
+notebook directly in a dedicated session, without searching for tools first.
+In that mode the model sends each group of inputs as one JavaScript program.
+Program inputs use the foreground by default, so they can move focus or the
+pointer. Binding a window requests permission to raise it. Regular chats keep
+both individual actions (background first) and the notebook. An explicit
+background request stays in the background; Hermes never escalates it silently.
+You don't need a special launch flag. In a regular chat, Hermes loads the
+computer-use tool on demand and can use the same notebook alongside other tools.
+Local sessions with notebook support skip the driver's window-change wait after
+each input, including individual inputs. Check the fresh observation after each
+cell and allow for loading screens. Connected devices and the shared macOS
+daemon retain their own timing. An explicit
+`CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` takes precedence.
+
+On supported installations `computer_use` can run short JavaScript programs.
+The notebook starts with `shot()` and returns an updated screenshot, window
+list and current target after each program by default. A program plans actions
+against **one observation**; the driver runs them only after the checks above.
+Wait for another observation before acting on a new page, menu or dialog.
+
+For example, the model can define a helper in one call and reuse it in another:
+
+```js
+function buttons() { return find(/button/i).map(e => [e.index, e.label]) }
+emit(buttons())
+```
+
+```js
+emit(buttons().filter(([index, label]) => label.includes("Save")))
+```
+
+- `windows` lists native windows. `target` identifies the captured window.
+  Use `bind(pid, window_id)` alone to select a listed window and see it
+  before acting. Foreground binding also requests permission to raise it.
+- `elements` (also `ax`) and `tree` describe the last capture. Missing
+  controls may just mean an incomplete accessibility tree. Use `click(x,y)`
+  on the screenshot when needed. `press(index)` must be the first input
+  because indices are valid only for that capture.
+- `key`, `type`, `double`, `drag`, `scroll`, `wait(ms)` and `step` queue
+  actions. `verify(/saved/i)` looks for matches on the **next** capture.
+  Check the resulting app state; matching text alone does not prove delivery.
+- Functions and `var` declarations live in this notebook. Keep small JSON
+  notes in `state` across successful calls. A script failure discards pending
+  inputs and can reset the JavaScript environment. Human takeover or a
+  backend restart invalidates the old notebook. Never store secrets in it.
+- JavaScript has no host bindings for files, network, processes or driver
+  access. Each queued input still uses Hermes permissions. Existing single
+  actions work without the JavaScript runtime.
 
 ## Which machine it drives
 
