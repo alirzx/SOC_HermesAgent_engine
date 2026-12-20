@@ -52,6 +52,8 @@ class FixtureAgent(AIAgent):
             / 1000,
         )
         self._api_max_retries = 1
+        # Upstream also has a separate recovery ladder after ordinary retries.
+        self._auto_recovery_cycles = 0
         self.compression_enabled = False
         self._disable_streaming = True
         self.tools = []

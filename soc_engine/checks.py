@@ -31,6 +31,11 @@ class ToolPolicy(unittest.TestCase):
         fn = SimpleNamespace(name=name, arguments=arguments)
         self.agent._execute_tool_calls(SimpleNamespace(tool_calls=[SimpleNamespace(function=fn)]), [], "fixture")
 
+    def test_recovery_disabled(self):
+        from agent.turn_recovery_autorecover import auto_recovery_cycles
+
+        self.assertEqual(auto_recovery_cycles(self.agent), 0)
+
     def test_denied(self):
         with self.assertRaisesRegex(Rejected, "denied"):
             self.invoke(name="test.unknown")
