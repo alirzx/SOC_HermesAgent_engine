@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import time
 import os
 import sys
 import tempfile
@@ -10,6 +12,7 @@ from pathlib import Path
 from aiohttp import web
 
 from . import v2
+from .audit import emit
 from .contract import PROFILES, ExecutionRequest, ExecutionResult
 
 
@@ -37,9 +40,7 @@ async def run_worker(request):
             output, _ = await proc.communicate(request.model_dump_json().encode())
             if proc.returncode:
                 raise web.HTTPBadGateway()
-            return (
-                v2.Result if isinstance(request, v2.Attempt) else ExecutionResult
-            ).model_validate_json(output)
+            return (v2.Result if isinstance(request, v2.Attempt) else ExecutionResult).model_validate_json(output)
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -47,17 +48,35 @@ async def run_worker(request):
 
 
 def application(key):
-    if len(key) < 32 or not key.isascii() or not key.isalnum():
+    if not 32 <= len(key) <= 256 or not key.isascii() or not key.isalnum():
         raise ValueError("use a random alphanumeric service key")
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
 
-    adapter = APIServerAdapter(
-        PlatformConfig(
-            enabled=True, extra={"key": key, "model_name": "fixture-summary"}
-        )
-    )
-    app = web.Application(client_max_size=1024 * 1024)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": key, "model_name": "fixture-summary"}))
+    # Upstream includes user-controlled headers in its auth warning.
+    adapter._request_audit_log_suffix = lambda request: "restricted SOC route"
+
+    @web.middleware
+    async def observe(http, handler):
+        started = time.monotonic()
+        try:
+            response = await handler(http)
+        except asyncio.CancelledError:
+            emit("engine", "cancelled", identity=http.get("attempt"), started=started, error="cancelled")
+            raise
+        except web.HTTPException as exc:
+            code = {400: "invalid", 409: "duplicate", 429: "overload", 502: "worker", 504: "timeout"}.get(exc.status, "request")
+            emit("engine", "rejected", identity=http.get("attempt"), started=started, error=code)
+            raise
+        except Exception:
+            emit("engine", "failed", identity=http.get("attempt"), started=started, error="internal")
+            raise web.HTTPInternalServerError() from None
+        if response.status in (401, 403):
+            emit("engine", "rejected", error="authorization", started=started)
+        return response
+
+    app = web.Application(client_max_size=1024 * 1024, middlewares=[observe])
     for method, path, handler in adapter._http_route_table():
         if path in {"/health", "/health/detailed", "/v1/models"}:
             app.router.add_route(method, path, handler)
@@ -71,7 +90,12 @@ def application(key):
         from gateway.platforms.api_server_drain import close_owned_stores
 
         close_owned_stores(adapter)
+        emit("engine", "shutdown")
 
+    async def startup(_app):
+        emit("engine", "started")
+
+    app.on_startup.append(startup)
     app.on_cleanup.append(close_stores)
 
     async def capabilities(http):
@@ -108,14 +132,13 @@ def application(key):
                 deadline = request.timeout_ms / 1000
             else:
                 request = ExecutionRequest.model_validate_json(body)
-                if len(request.messages) != 3 or set(raw) != set(
-                    ExecutionRequest.model_fields
-                ):
+                if len(request.messages) != 3 or set(raw) != set(ExecutionRequest.model_fields):
                     raise ValueError
                 key_id = request.run_id
                 deadline = request.budget.timeout_ms / 1000
         except ValueError:
             raise web.HTTPBadRequest() from None
+        http["attempt"] = request
         now = asyncio.get_running_loop().time()
         while recent and next(iter(recent.values())) <= now:
             recent.pop(next(iter(recent)))
@@ -125,6 +148,8 @@ def application(key):
             raise web.HTTPTooManyRequests()
         async with slot:
             recent[key_id] = now + 900
+            started = time.monotonic()
+            emit("engine", "admitted", identity=request)
             try:
                 async with asyncio.timeout(deadline):
                     result = await run_worker(request)
@@ -132,9 +157,8 @@ def application(key):
                 raise web.HTTPGatewayTimeout() from None
             except ValueError:
                 raise web.HTTPBadGateway() from None
-        return web.Response(
-            text=result.model_dump_json(), content_type="application/json"
-        )
+        emit("engine", result.state, identity=request, started=started, usage=result.usage, error=result.error)
+        return web.Response(text=result.model_dump_json(), content_type="application/json")
 
     app.router.add_get("/v1/capabilities", capabilities)
     app.router.add_post("/v1/soc/execute", turn)
@@ -142,6 +166,8 @@ def application(key):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    logging.getLogger("soc.execution").setLevel(logging.INFO)
     key = Path(os.environ["SOC_ENGINE_KEY_FILE"]).read_text(encoding="ascii").strip()
     host = os.getenv("SOC_ENGINE_BIND", "127.0.0.1")
     if host not in {"127.0.0.1", "0.0.0.0"}:

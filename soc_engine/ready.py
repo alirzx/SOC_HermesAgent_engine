@@ -2,10 +2,12 @@
 
 import json
 import os
+import logging
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
 from . import v2
+from .audit import emit
 from .contract import PROFILES
 
 
@@ -18,20 +20,26 @@ def main():
     with build_opener(ProxyHandler({})).open(req, timeout=3) as response:
         caps = json.load(response)
     if caps.get("auth") != {"type": "bearer", "required": True}:
-        raise SystemExit(1)
+        raise ValueError
     if caps.get("soc_v2") != {
         "version": v2.VERSION,
         "profiles": sorted(v2.PROFILES),
         "synthetic": True,
     }:
-        raise SystemExit(1)
+        raise ValueError
     if caps["soc"] != {
         "version": "soc.execution.v1",
         "profiles": sorted(PROFILES),
         "synthetic": True,
     }:
-        raise SystemExit(1)
+        raise ValueError
 
 
 if __name__ == "__main__":
-    main()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        main()
+    except Exception:
+        emit("engine", "unready", error="discovery")
+        raise SystemExit(1) from None
+    emit("engine", "ready")
