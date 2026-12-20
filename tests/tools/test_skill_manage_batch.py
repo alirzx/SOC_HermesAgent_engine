@@ -78,13 +78,66 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertIn("Step 1.", content)       # patch undone
         self.assertNotIn("Step ONE.", content)
 
-    def test_failed_create_batch_removes_partial_skill(self):
+        from tools import skill_ledger, skill_usage
+
+        self.assertEqual([e["action"] for e in skill_ledger.list_entries("probe")], ["create"])
+        self.assertEqual(skill_usage.load_usage()["probe"].get("patch_count", 0), 0)
+        retry = self._call("probe", [{"action": "patch", "old_string": "Step 1.", "new_string": "Step ONE."}])
+        self.assertTrue(retry["success"], retry)
+        self.assertEqual([e["action"] for e in skill_ledger.list_entries("probe")], ["patch", "create"])
+        self.assertEqual(skill_usage.load_usage()["probe"]["patch_count"], 1)
+
+    def test_committed_patches_keep_each_intermediate_revision(self):
+        from pathlib import Path
+
+        from tools import skill_ledger
+
+        result = self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "patch", "old_string": "Step 1.", "new_string": "Step 2."},
+            {"action": "patch", "old_string": "Step 2.", "new_string": "Step 3."},
+        ])
+        self.assertTrue(result["success"], result)
+        last, first, created = skill_ledger.list_entries("probe")
+        self.assertEqual(created["after"], first["before"])
+        self.assertEqual(first["after"], last["before"])
+        path = Path(self.home, "skills", "probe", "SKILL.md")
+        for entry, step in ((last, "Step 2."), (first, "Step 1.")):
+            ok, message = skill_ledger.rollback_entry(entry["id"])
+            self.assertTrue(ok, message)
+            self.assertIn(step, path.read_text())
+
+    def test_operation_exception_rolls_back_creation(self):
+        from tools import skill_ledger, skill_usage
+
+        # Exceed the filesystem component limit, not the tool's content limit.
         r = self._call("fresh", [
             {"action": "create", "content": SK.format(n="fresh")},
-            {"action": "write_file", "file_path": "../escape.md", "file_content": "x"},
+            {"action": "write_file", "file_path": "references/" + "x" * 300 + ".md", "file_content": "x"},
         ])
-        self.assertFalse(r["success"])
+        self.assertEqual(r["failed_index"], 1)
+        self.assertIn("all touched skills rolled back", r["error"])
         self.assertFalse(os.path.exists(os.path.join(self.home, "skills", "fresh")))
+        self.assertEqual(skill_ledger.list_entries("fresh"), [])
+        self.assertNotIn("fresh", skill_usage.load_usage())
+
+    def test_failed_create_batch_removes_partial_skill(self):
+        from tools import skill_usage
+
+        ops = [
+            {"action": "create", "content": SK.format(n="fresh")},
+            {"action": "write_file", "file_path": "references/a.md", "file_content": "a"},
+        ]
+        bad = {"action": "write_file", "file_path": "../escape.md", "file_content": "x"}
+        with patch.object(skill_usage, "_emit_skill_lifecycle") as emit:
+            r = self._call("fresh", [*ops, bad])
+            self.assertEqual(r["failed_index"], 2)
+            self.assertFalse(os.path.exists(os.path.join(self.home, "skills", "fresh")))
+            emit.assert_not_called()
+            self.assertNotIn("fresh", skill_usage.load_usage())
+            self.assertTrue(self._call("fresh", ops)["success"])
+            self.assertEqual([event.args for event in emit.call_args_list],
+                             [("fresh", "created"), ("fresh", "edited")])
 
     def test_validation_rules(self):
         # delete as SOLE op routes to the real delete (works)
