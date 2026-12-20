@@ -74,4 +74,30 @@ docker build --build-arg HERMES_BASE="$HERMES_BASE" -f soc_engine/Dockerfile -t 
 docker image inspect soc-hermes-engine:0.2.0 --format '{{.Config.User}} {{json .Config.Entrypoint}}'
 ```
 
-Require a build context free of local credentials and configuration. Validate UID 10001 read access to the key via managed secret provisioning, writable temporary directories, cold start, readiness, shutdown, concurrency and memory use with the SOC overlays. The upstream volume at /opt/data is masked with tmpfs by the A02 layer. Default concurrency 1 is deliberate under the evaluation memory cap. The two-worker overlap test uses a host listener with concurrency 2. Production installation, image scan, container execution and deployment remain pending.
+Require a build context free of local credentials and configuration. Validate UID 10001 read access to the key via managed secret provisioning, writable temporary directories, cold start, readiness, shutdown, concurrency and memory use with the SOC overlays. The upstream volume at /opt/data is masked with tmpfs by the A02 layer. Default concurrency 1 is deliberate under the evaluation memory cap. The two-worker overlap test uses a host listener with concurrency 2. Supported installation, image scan and deployment remain pending.
+
+## A03 qualification and private startup
+
+Revision `585258b31f55aa423eadcd684dddfda1ce9e46b8` was exercised with SOC V2 at `9dbfdde02e5d`. Only the synthetic development image ran. The sealed 3.14 image above remains a release gate. The development build used a Python 3.11 slim base, installed local distributions and the tracked local runtime catalog. It lacks sealed provenance. Never tag it for release.
+
+The worker disables both ordinary retries and the separate upstream automatic recovery ladder. V2 executes one original turn with deterministic responses, including fixture-only Registry evidence, temporal Recon and protected host echo cases. V1 alone permits an internal echo loop. Keep the adapters scoped to synthetic data. The parent emits fixed-schema JSON through `soc.execution`. A successful readiness probe confirms authenticated discovery of both versions. Require a separate completion probe. SOC owns unknown completion handling and the durable fence.
+
+After verifying provenance and digest and preloading the **sealed** image into the isolated Docker daemon, use the following in a fresh shell from the adjacent SOC root. Provide `SOC_ENGINE_KEY_FILE` as a host path to a fresh independent 32–256 character random alphanumeric secret readable by container UID 10001, and `SOC_ENGINE_IMAGE` as the approved image reference with its registry digest. Supply the reviewed SOC configuration separately. This starts only the engine.
+
+```bash
+set -eu
+: "${SOC_ENGINE_KEY_FILE:?}" "${SOC_ENGINE_IMAGE:?}"
+export SOC_ENGINE_KEY_FILE SOC_ENGINE_IMAGE
+export AISOC_RUNTIME_BACKEND=native AISOC_RUNTIME_HERMES_ENABLED=false AISOC_RUNTIME_ROUTES='{}'
+candidate() {
+  docker compose -p hermes-rc-review --env-file /dev/null -f docker-compose.yml \
+    -f infra/compose/privacy-network.override.yml -f infra/compose/hermes-evaluation.override.yml \
+    -f infra/compose/hermes-runtime.override.yml --profile hermes-eval "$@"
+}
+candidate config --format json | python3 scripts/hermes_acceptance/verify_compose.py
+candidate up --no-deps --no-build --pull never --wait -d agent-engine
+candidate exec -T agent-engine /opt/hermes/.venv/bin/python -B -m soc_engine.ready
+candidate stop -t 25 agent-engine
+```
+
+The overlay sets the private bind address and mounts the key at `/run/secrets/engine_key`. Do not publish 8097. Keep the 1 CPU, 1 GiB, 64 PID and single-worker settings for fixture measurements only. The disposable acceptance project in the SOC A03 guide has its own internal application network and credentials. Use it for local tests, never a deployment network.
