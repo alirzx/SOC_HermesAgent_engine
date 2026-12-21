@@ -1,12 +1,12 @@
 """Authenticated discovery readiness only. Does not spend a model attempt."""
 
 import json
-import os
 import logging
+import os
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
-from . import v2
+from . import local_model, v2
 from .audit import emit
 from .contract import PROFILES
 
@@ -21,6 +21,14 @@ def main():
         caps = json.load(response)
     if caps.get("auth") != {"type": "bearer", "required": True}:
         raise ValueError
+    if local_model.enabled():
+        if (
+            caps.get("soc_v2")
+            != {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "local_model": local_model.MODEL}
+            or "soc" in caps
+        ):
+            raise ValueError
+        return
     if caps.get("soc_v2") != {
         "version": v2.VERSION,
         "profiles": sorted(v2.PROFILES),

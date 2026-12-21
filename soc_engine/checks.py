@@ -146,6 +146,70 @@ class WorkerLifecycle(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(spawn.await_count, 2)
 
 
+class LocalModel(unittest.TestCase):
+    def test_opt_in(self):
+        from .local_model import MODEL, enabled
+
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(enabled())
+        env = {"SOC_ENGINE_LOCAL_MODEL": MODEL, "AISOC_ENV": "test"}
+        with patch.dict("os.environ", env, clear=True):
+            self.assertTrue(enabled())
+        for bad in (
+            {"ENV": "prod"},
+            {"SOC_ENGINE_BIND": "0.0.0.0"},
+            {"AISOC_ENV": "dev"},
+            {"SOC_ENGINE_LOCAL_MODEL": "unknown"},
+        ):
+            with patch.dict("os.environ", {**env, **bad}, clear=True), self.assertRaises(ValueError):
+                enabled()
+
+    def test_provider_contract(self):
+        from .local_model import MODEL, checked
+
+        data = dict(
+            model=MODEL,
+            done=True,
+            done_reason="stop",
+            prompt_eval_count=3,
+            eval_count=5,
+            message=dict(role="assistant", content="ok"),
+        )
+        self.assertEqual(checked(data, 5), {"text": "ok", "input_tokens": 3, "output_tokens": 5})
+        for bad in (
+            dict(model="other"),
+            dict(done=False),
+            dict(done_reason="length"),
+            dict(eval_count=6),
+            dict(prompt_eval_count=True),
+            dict(message={**data["message"], "tool_calls": [{}]}),
+        ):
+            with self.assertRaises(ValueError):
+                checked({**data, **bad}, 5)
+
+    def test_projection(self):
+        from aiohttp.web import HTTPBadRequest
+
+        from .local_model import payload
+
+        req = SimpleNamespace(
+            profile="registry",
+            options=SimpleNamespace(max_tokens=10, temperature=0),
+            messages=[
+                Message(role=role, content=text)
+                for role, text in [("system", "first"), ("system", "second"), ("user", "last")]
+            ],
+        )
+        body = payload(req)
+        self.assertEqual(
+            body["messages"], [{"role": "system", "content": "first\n\nsecond"}, {"role": "user", "content": "last"}]
+        )
+        self.assertEqual(body["format"], "json")
+        req.options.max_tokens = 2049
+        with self.assertRaises(HTTPBadRequest):
+            payload(req)
+
+
 if __name__ == "__main__":
     sys.addaudithook(offline)
     unittest.main()

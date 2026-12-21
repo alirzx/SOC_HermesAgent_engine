@@ -1,6 +1,7 @@
 """One disposable, offline Hermes conversation per request."""
 
 import json
+import os
 import sys
 from contextlib import redirect_stdout
 
@@ -17,6 +18,7 @@ from .contract import (
     ToolResult,
     UsageRecord,
 )
+from .local_model import MODEL
 from .v2 import VERSION, Attempt
 
 
@@ -37,7 +39,7 @@ class FixtureAgent(AIAgent):
             provider="custom",
             base_url="http://127.0.0.1:1/v1",
             api_key="fixture",
-            model="fixture-" + request.role,
+            model=MODEL if v2 and os.getenv("SOC_LOCAL_PIPE") else "fixture-" + request.role,
             max_iterations=1 if v2 else self.policy.attempts,
             enabled_toolsets=[],
             skip_memory=True,
@@ -200,7 +202,7 @@ def execute(req):
 
 def main():
     with redirect_stdout(sys.stderr):
-        raw = sys.stdin.buffer.read()
+        raw = sys.stdin.buffer.readline() if os.getenv("SOC_LOCAL_PIPE") else sys.stdin.buffer.read()
         if json.loads(raw).get("version") == VERSION:
             from .attempt import execute as execute_attempt
 

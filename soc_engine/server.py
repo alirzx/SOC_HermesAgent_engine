@@ -3,20 +3,20 @@
 import asyncio
 import json
 import logging
-import time
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from aiohttp import web
 
-from . import v2
+from . import local_model, v2
 from .audit import emit
 from .contract import PROFILES, ExecutionRequest, ExecutionResult
 
 
-async def run_worker(request):
+async def run_worker(request, *, local=False):
     with tempfile.TemporaryDirectory() as home:
         env = {
             "HOME": home,
@@ -25,6 +25,8 @@ async def run_worker(request):
             "PYTHONPATH": os.pathsep.join(sys.path),
             "PYTHONNOUSERSITE": "1",
         }
+        if local:
+            env["SOC_LOCAL_PIPE"] = "1"
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-B",
@@ -37,7 +39,15 @@ async def run_worker(request):
             cwd=home,
         )
         try:
-            output, _ = await proc.communicate(request.model_dump_json().encode())
+            wire = request.model_dump_json().encode()
+            if local:
+                # The worker has no network. Only the parent knows the fixed endpoint.
+                proc.stdin.write(wire + b"\n")
+                await proc.stdin.drain()
+                if await proc.stdout.readline() != b"invoke\n":
+                    raise web.HTTPBadGateway()
+                wire = await local_model.infer(request)
+            output, _ = await proc.communicate(wire)
             if proc.returncode:
                 raise web.HTTPBadGateway()
             return (v2.Result if isinstance(request, v2.Attempt) else ExecutionResult).model_validate_json(output)
@@ -53,7 +63,12 @@ def application(key):
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
 
-    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": key, "model_name": "fixture-summary"}))
+    local = local_model.enabled()
+    adapter = APIServerAdapter(
+        PlatformConfig(
+            enabled=True, extra={"key": key, "model_name": local_model.MODEL if local else "fixture-summary"}
+        )
+    )
     # Upstream includes user-controlled headers in its auth warning.
     adapter._request_audit_log_suffix = lambda request: "restricted SOC route"
 
@@ -66,7 +81,14 @@ def application(key):
             emit("engine", "cancelled", identity=http.get("attempt"), started=started, error="cancelled")
             raise
         except web.HTTPException as exc:
-            code = {400: "invalid", 409: "duplicate", 429: "overload", 502: "worker", 504: "timeout"}.get(exc.status, "request")
+            code = {
+                400: "invalid",
+                403: "policy",
+                409: "duplicate",
+                429: "overload",
+                502: "worker",
+                504: "timeout",
+            }.get(exc.status, "request")
             emit("engine", "rejected", identity=http.get("attempt"), started=started, error=code)
             raise
         except Exception:
@@ -85,6 +107,7 @@ def application(key):
         raise ValueError("invalid concurrency")
     slot = asyncio.Semaphore(capacity)
     recent = {}
+    remaining = 24
 
     async def close_stores(_app):
         from gateway.platforms.api_server_drain import close_owned_stores
@@ -115,9 +138,13 @@ def application(key):
             "profiles": sorted(v2.PROFILES),
             "synthetic": True,
         }
+        if local:
+            data["soc_v2"] = {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "local_model": local_model.MODEL}
+            data.pop("soc", None)
         return web.json_response(data)
 
     async def turn(http):
+        nonlocal remaining
         denied = adapter._check_auth(http)
         if denied is not None:
             return denied
@@ -138,6 +165,14 @@ def application(key):
                 deadline = request.budget.timeout_ms / 1000
         except ValueError:
             raise web.HTTPBadRequest() from None
+        if local:
+            if not isinstance(request, v2.Attempt) or http.headers.get(local_model.HEADER) != local_model.MODEL:
+                raise web.HTTPForbidden()
+            local_model.payload(request)
+            if remaining <= 0:
+                raise web.HTTPTooManyRequests()
+        elif local_model.HEADER in http.headers:
+            raise web.HTTPForbidden()
         http["attempt"] = request
         now = asyncio.get_running_loop().time()
         while recent and next(iter(recent.values())) <= now:
@@ -147,12 +182,14 @@ def application(key):
         if slot.locked() or len(recent) >= 8192:
             raise web.HTTPTooManyRequests()
         async with slot:
+            if local:
+                remaining -= 1
             recent[key_id] = now + 900
             started = time.monotonic()
             emit("engine", "admitted", identity=request)
             try:
                 async with asyncio.timeout(deadline):
-                    result = await run_worker(request)
+                    result = await run_worker(request, local=local)
             except TimeoutError:
                 raise web.HTTPGatewayTimeout() from None
             except ValueError:

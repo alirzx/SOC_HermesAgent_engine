@@ -101,3 +101,9 @@ candidate stop -t 25 agent-engine
 ```
 
 The overlay sets the private bind address and mounts the key at `/run/secrets/engine_key`. Do not publish 8097. Keep the 1 CPU, 1 GiB, 64 PID and single-worker settings for fixture measurements only. The disposable acceptance project in the SOC A03 guide has its own internal application network and credentials. Use it for local tests, never a deployment network.
+
+## A04 local inference exception
+
+The default listener and Compose service remain offline fixtures. For synthetic inputs only, add `AISOC_ENV=test SOC_ENGINE_LOCAL_MODEL=qwen3:1.7b` to the isolated server command above. Use a preinstalled local model. Verify the local model name and digest before starting. The test listener refuses non-loopback binds, v1, missing or different model headers, production markers and unsupported models. Use the SOC A04 runner with the matching key and local model. Discovery advertises `soc_v2.local_model` in place of the synthetic provider flag.
+
+A disposable worker checks Hermes message assembly and signals one inference over its private pipe. The parent reconstructs the validated input and sends it to the fixed loopback Ollama chat route on port 11434 without redirects, proxies, tool declarations or credentials. It checks completion, identity and usage before returning text to Hermes. Maximum 24 admissions per listener, 90 seconds per inference or the shorter attempt deadline, 2,048 output tokens, 12,288 context tokens, no model retries. Restart resets the in-memory limits. Client cancellation reaps the worker but cannot prove that a provider stopped. No production endpoint, persistence, model download or autonomous tool execution is enabled by this test.

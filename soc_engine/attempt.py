@@ -1,7 +1,9 @@
-"""One original Hermes turn, no domain loop or real model endpoint."""
+"""One original Hermes turn, no domain loop or worker egress."""
 
 import json
+import os
 import re
+import sys
 
 from openai.types.chat import ChatCompletion
 
@@ -20,11 +22,16 @@ def synthetic_text(request):
     if profile == "investigation" and "A03 registry" in content:
         found = re.search(r"evidence_id=([0-9a-f-]{36}):", content)
         if not found:
-            return json.dumps({"action": "tool", "tool": "test.lookup_fixture", "arguments": {"evidence_id": "fixture-1"}})
+            return json.dumps(
+                {"action": "tool", "tool": "test.lookup_fixture", "arguments": {"evidence_id": "fixture-1"}}
+            )
         return json.dumps(
             {
                 "action": "conclude",
-                "output": {"status": "completed", "claims": [{"claim": "Fixture observed", "confidence": 0.7, "evidence_ids": [found[1]]}]},
+                "output": {
+                    "status": "completed",
+                    "claims": [{"claim": "Fixture observed", "confidence": 0.7, "evidence_ids": [found[1]]}],
+                },
             }
         )
     if profile in ("planner", "assessment") and "A03 history" in content:
@@ -45,7 +52,10 @@ def synthetic_text(request):
             return json.dumps(
                 {
                     "summary": "Synthetic history",
-                    "historical_claims": [{"claim": "Observed", "citations": [ref[1]]}, {"claim": "Invented", "citations": ["invalid"]}],
+                    "historical_claims": [
+                        {"claim": "Observed", "citations": [ref[1]]},
+                        {"claim": "Invented", "citations": ["invalid"]},
+                    ],
                 }
             )
 
@@ -67,6 +77,8 @@ def synthetic_text(request):
 
 
 class SingleAttempt(FixtureAgent):
+    reported = None
+
     def _interruptible_api_call(self, api_kwargs, **kwargs):
         if self.calls:
             raise Rejected("limit")
@@ -85,8 +97,15 @@ class SingleAttempt(FixtureAgent):
         ):
             raise Rejected("invalid")
         self.calls += 1
+        if os.getenv("SOC_LOCAL_PIPE"):
+            print("invoke", file=sys.__stdout__, flush=True)
+            self.reported = json.loads(sys.stdin.buffer.readline())
+            text = self.reported["text"]
+        else:
+            text = synthetic_text(self.request)
+            self.reported = {"input_tokens": 10, "output_tokens": 2}
         return ChatCompletion(
-            id="fixture",
+            id=str(self.request.attempt_id),
             model=self.model,
             created=1,
             object="chat.completion",
@@ -96,11 +115,15 @@ class SingleAttempt(FixtureAgent):
                     "finish_reason": "stop",
                     "message": {
                         "role": "assistant",
-                        "content": synthetic_text(self.request),
+                        "content": text,
                     },
                 }
             ],
-            usage={"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            usage={
+                "prompt_tokens": self.reported["input_tokens"],
+                "completion_tokens": self.reported["output_tokens"],
+                "total_tokens": self.reported["input_tokens"] + self.reported["output_tokens"],
+            },
         )
 
     _interruptible_streaming_api_call = _interruptible_api_call
@@ -123,8 +146,11 @@ def execute(request: Attempt):
             or response["interrupted"]
             or agent.calls != 1
             or response["api_calls"] != 1
-            or response["final_response"] != synthetic_text(request)
-            or (response["input_tokens"], response["output_tokens"]) != (10, 2)
+            or not agent.reported
+            or response["final_response"]
+            != (agent.reported["text"] if "text" in agent.reported else synthetic_text(request))
+            or (response["input_tokens"], response["output_tokens"])
+            != (agent.reported["input_tokens"], agent.reported["output_tokens"])
         ):
             raise Rejected("provider")
         text = response["final_response"]
@@ -139,8 +165,8 @@ def execute(request: Attempt):
         error=error,
         usage=Usage(
             attempts=agent.calls,
-            input_tokens=10 * agent.calls,
-            output_tokens=2 * agent.calls,
+            input_tokens=agent.reported["input_tokens"] if agent.reported else None,
+            output_tokens=agent.reported["output_tokens"] if agent.reported else None,
             auxiliary_calls=0,
             tool_calls=0,
         ),
