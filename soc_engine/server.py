@@ -87,6 +87,7 @@ def application(key):
                 409: "duplicate",
                 429: "overload",
                 502: "worker",
+                503: "not_ready",
                 504: "timeout",
             }.get(exc.status, "request")
             emit("engine", "rejected", identity=http.get("attempt"), started=started, error=code)
@@ -139,6 +140,9 @@ def application(key):
             "synthetic": True,
         }
         if local:
+            if remaining <= 0:
+                raise web.HTTPServiceUnavailable()
+            await local_model.preflight()
             data["soc_v2"] = {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "local_model": local_model.MODEL}
             data.pop("soc", None)
         return web.json_response(data)

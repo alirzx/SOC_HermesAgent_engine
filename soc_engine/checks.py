@@ -122,6 +122,27 @@ class NativeRoutes(unittest.TestCase):
 
 
 class WorkerLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_local_provider_cancellation(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from .server import run_worker
+
+        request = Mock()
+        request.model_dump_json.return_value = "{}"
+        proc = Mock(returncode=None, wait=AsyncMock())
+        proc.stdin.drain = AsyncMock()
+        proc.stdout.readline = AsyncMock(return_value=b"invoke\n")
+        with (
+            patch("asyncio.create_subprocess_exec", return_value=proc),
+            patch("soc_engine.local_model.infer", side_effect=asyncio.CancelledError) as infer,
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await run_worker(request, local=True)
+        infer.assert_awaited_once()
+        proc.kill.assert_called_once()
+        proc.wait.assert_awaited_once()
+
     async def test_crash_and_cancel(self):
         import asyncio
         from unittest.mock import AsyncMock, Mock
@@ -162,6 +183,22 @@ class LocalModel(unittest.TestCase):
             {"SOC_ENGINE_LOCAL_MODEL": "unknown"},
         ):
             with patch.dict("os.environ", {**env, **bad}, clear=True), self.assertRaises(ValueError):
+                enabled()
+
+    def test_local_identity(self):
+        from .local_model import DIGEST, MODEL, installed
+
+        self.assertFalse(installed({"models": [{"name": MODEL, "digest": "other"}]}))
+        self.assertFalse(installed({"models": [{"name": "other", "digest": DIGEST}]}))
+        self.assertTrue(installed({"models": [{"name": MODEL, "digest": DIGEST}]}))
+        with patch.dict(
+            "os.environ",
+            {"SOC_ENGINE_LOCAL_MODEL": MODEL, "AISOC_ENV": "test", "SOC_ENGINE_CONCURRENCY": "2"},
+            clear=True,
+        ):
+            from .local_model import enabled
+
+            with self.assertRaises(ValueError):
                 enabled()
 
     def test_provider_contract(self):
