@@ -1,4 +1,4 @@
-"""Whitelist a subset of the pinned API and add one disposable fixture turn."""
+"""Expose a narrow authenticated API for disposable protected turns."""
 
 import asyncio
 import json

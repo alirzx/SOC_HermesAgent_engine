@@ -143,6 +143,31 @@ class WorkerLifecycle(unittest.IsolatedAsyncioTestCase):
         proc.kill.assert_called_once()
         proc.wait.assert_awaited_once()
 
+    async def test_operational_worker_cancellation(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from .server import run_worker
+
+        request = Mock()
+        request.model_dump_json.return_value = "{}"
+        proc = Mock(returncode=None, wait=AsyncMock())
+        proc.stdin.drain = AsyncMock()
+        proc.stdout.readline = AsyncMock(return_value=b"invoke\n")
+        relay = AsyncMock(side_effect=asyncio.CancelledError)
+        with (
+            patch("asyncio.create_subprocess_exec", return_value=proc) as spawn,
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await run_worker(request, relay=relay)
+        relay.assert_awaited_once()
+        env = spawn.call_args.kwargs["env"]
+        self.assertEqual(env["SOC_LOCAL_PIPE"], "soc")
+        self.assertNotIn("SOC_ENGINE_KEY_FILE", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
+        proc.kill.assert_called_once()
+        proc.wait.assert_awaited_once()
+
     async def test_crash_and_cancel(self):
         import asyncio
         from unittest.mock import AsyncMock, Mock
