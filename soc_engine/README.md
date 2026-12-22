@@ -1,8 +1,8 @@
-# SOC fixture engine 0.2.0
+# SOC protected execution engine 0.2.0
 
-Based on Nous Research Hermes Agent v1.0.7, commit 364f6582025d4c9c85690e1030924699f175b02d. See the upstream LICENSE and SECURITY.md. All additions live here. No upstream files, package metadata, lock or notices changed. The tag and health say 1.0.7 while project metadata says 1.0.6. Use the commit as authority.
+Based on Nous Research Hermes Agent v1.0.7, commit 364f6582025d4c9c85690e1030924699f175b02d. See the upstream LICENSE and SECURITY.md. The root README links here. Upstream runtime, packaging, locks and notices are unchanged. The tag and health say 1.0.7 while project metadata says 1.0.6. Use the commit as authority.
 
-## Patch inventory
+## Fixture mode inventory
 
 - contract.py is a byte copy of the SOC runtime/engine/contract.py module. Change it in SOC first. Compare with cmp before testing.
 - server.py whitelists original APIServerAdapter health, detailed health and models. Capabilities is narrowed to the authenticated fixture route. POST /v1/soc/execute accepts v1 and v2 protected messages. Chat and runs would enable session and tool policies outside this contract. One slot by default, no queue, no retries. The HTTP handler owns worker cancellation.
@@ -31,7 +31,7 @@ Keep the original pin until a reviewed upgrade branch exists. Compare APIServerA
 
 ## A02 sealed build and acceptance
 
-Only the soc_engine directory differs from the release. The v2 schema is copied from SOC. attempt.py exercises one original AIAgent turn with protected history, explicit limits, no model tools and synthetic completions. It restores outer whitespace trimmed by upstream and rejects every other divergence before substituting the response. The parent supports both protocols, rejects duplicate IDs in process for 900 seconds and limits active workers via SOC_ENGINE_CONCURRENCY (1–8, default 1, no queue). A restart loses this fence. The caller must fence and reconcile uncertain attempts. check_runs.py runs stock lifecycle handlers on a separate temporary listener with synthetic agent construction. Stock Runs are never mounted by server.py.
+The adapter and README link are the only fork changes. The v2 schema is copied from SOC. attempt.py exercises one original AIAgent turn with protected history, explicit limits, no model tools and synthetic completions. It restores outer whitespace trimmed by upstream and rejects every other divergence before substituting the response. The parent supports both protocols, rejects duplicate IDs in process for 900 seconds and limits active workers via SOC_ENGINE_CONCURRENCY (1–8, default 1, no queue). A restart loses this fence. The caller must fence and reconcile uncertain attempts. check_runs.py runs stock lifecycle handlers on a separate temporary listener with synthetic agent construction. Stock Runs are never mounted by server.py.
 
 verify_build.py checks the exact upstream project and lock hashes, six Linux pins and, in image mode, provenance. Use this sequence only during an authorized provisioning stage on a clean Linux builder. It requires the pinned PM toolchain and caches or permission to download dependencies. Use a disposable working directory and an existing CPython 3.14 with SQLite 3.51.3 or newer. The test interpreter in A02 did not meet these requirements.
 
@@ -39,7 +39,7 @@ verify_build.py checks the exact upstream project and lock hashes, six Linux pin
 set -eu
 H=$PWD
 PIN=364f6582025d4c9c85690e1030924699f175b02d
-git diff --exit-code "$PIN" HEAD -- . ':(exclude)soc_engine'
+git diff --exit-code "$PIN" HEAD -- . ':(exclude)soc_engine' ':(exclude)README.md'
 python3.14 -B -m soc_engine.verify_build --source-only
 umask 077
 D=$(mktemp -d)
@@ -62,16 +62,22 @@ For an upstream base build in an authorized environment, use the unmodified comm
 ```bash
 set -eu
 PIN=364f6582025d4c9c85690e1030924699f175b02d
+test "$(git rev-parse v1.0.7^{commit})" = "$PIN"
+test -z "$(git status --porcelain)"
+ENGINE_REV=$(git rev-parse HEAD)
+COMMIT_DATE=$(git show -s --format=%ct "$PIN")
 BASE=$(mktemp -d)
 git archive "$PIN" | tar -xf - -C "$BASE"
-(cd "$BASE" && python3.14 scripts/write_install_stamp.py --output install-stamp.json \
-  --commit "$PIN" --branch v1.0.7 --base-version 1.0.7 --distance 0 \
+(cd "$BASE" && python3.11 scripts/write_install_stamp.py --output install-stamp.json \
+  --commit "$PIN" --commit-date "$COMMIT_DATE" --branch v1.0.7 --base-version 1.0.7 --distance 0 \
   --distribution docker --update-mechanism external --source local)
-docker build --target runtime -t hermes-pinned:1.0.7 "$BASE"
+DOCKER_BUILDKIT=1 docker build --target runtime -t "hermes-pinned:$PIN" "$BASE"
 # After independent review and digest assignment in the approved build system
 : "${HERMES_BASE:?set reviewed repository@sha256 digest}"
-docker build --build-arg HERMES_BASE="$HERMES_BASE" -f soc_engine/Dockerfile -t soc-hermes-engine:0.2.0 .
-docker image inspect soc-hermes-engine:0.2.0 --format '{{.Config.User}} {{json .Config.Entrypoint}}'
+docker image inspect "$HERMES_BASE" >/dev/null
+DOCKER_BUILDKIT=1 docker build --build-arg HERMES_BASE="$HERMES_BASE" -f soc_engine/Dockerfile -t "soc-hermes-engine:$ENGINE_REV" .
+docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python "soc-hermes-engine:$ENGINE_REV" -B -m soc_engine.verify_build --image
+docker image inspect "soc-hermes-engine:$ENGINE_REV" --format '{{.Config.User}} {{json .Config.Entrypoint}}'
 ```
 
 Require a build context free of local credentials and configuration. Validate UID 10001 read access to the key via managed secret provisioning, writable temporary directories, cold start, readiness, shutdown, concurrency and memory use with the SOC overlays. The upstream volume at /opt/data is masked with tmpfs by the A02 layer. Default concurrency 1 is deliberate under the evaluation memory cap. The two-worker overlap test uses a host listener with concurrency 2. Supported installation, image scan and deployment remain pending.
@@ -109,3 +115,13 @@ The default listener and Compose service remain offline fixtures. For synthetic 
 A disposable worker checks Hermes message assembly and signals one inference over its private pipe. The parent reconstructs the validated input and sends it to the fixed loopback Ollama chat route on port 11434 without redirects, proxies, tool declarations or credentials. It checks completion, identity and usage before returning text to Hermes. Maximum 24 admissions per listener, 90 seconds per inference or the shorter attempt deadline, 2,048 output tokens, 12,288 context tokens, no model retries. Restart resets the in-memory limits. Client cancellation reaps the worker but cannot prove that a provider stopped. No production endpoint, persistence, model download or autonomous tool execution is enabled by this test.
 
 With local inference enabled, concurrency must be one. Authenticated discovery and the provider call both check that the installed tag matches the qualified digest in local_model.py using a two-second metadata request. Discovery returns 503 when metadata is unavailable, the digest differs or the admission budget is exhausted. This verifies availability on disk, not GPU residency or successful generation. The default listener never probes Ollama.
+
+## A05-RC operational mode
+
+Use the **upstream base build** block above on the authorized builder. The earlier host-venv exercise is optional. Python 3.11 can write the JSON stamp without installing anything. The untouched upstream runtime uses Debian trixie by digest, signed APT indexes, checksum-verified SQLite 3.53.4, PM Python 3.14.9, uv, Chromium, Node/npm, pnpm, ffmpeg, ripgrep, s6, native compilers, locked Python extras and the frontend workspaces. Allow the upstream Dockerfile and lockfile origins through approved caches with TLS verification. Retain BuildKit layers. The runtime stage includes the SQLite, python_deps, icons, frontend_build and webapp_build outputs. Keep the generated stamp in the base context. Never substitute the all-zero fallback. The marker version follows upstream project metadata 1.0.6. The release tag, commit and stamp identify 1.0.7.
+
+Inspect the base SBOM, OS packages, PM selection, stamp, sealed environment and registry manifest before setting HERMES_BASE. Load the reviewed repository digest into the builder. Verify the child image the same way and provide its actual repository digest as SOC_ENGINE_IMAGE to the SOC operator. Neither a local image ID nor a tag is a registry digest. The child layer copies only adapter modules, uses UID/GID 10001 and checks all three lock/project hashes, six pinned packages, interpreter, SQLite floor, stamp and Docker provenance before starting. The upstream entrypoint is replaced. No first-boot installers are needed.
+
+SOC_ENGINE_MODE defaults to fixture. The production overlay sets operational, binds internally on port 8097, sets concurrency one and supplies SOC_ENGINE_KEY_FILE. This mode refuses local inference, fixture capabilities and V1 requests. A bearer-authenticated V2 attempt with X-SOC-Provider set to soc must match the offline worker's assembled turn before the engine sends the attempt UUID followed by a newline. SOC then calls its existing protected provider once and posts the projected V2 result on a second authenticated connection to /v1/soc/result. Identity, usage and token bounds are checked before the private pipe resumes. SOC checks the final worker response against the exact submitted result before DLP restoration. This internal handshake exposes no model token stream or callback URL. Keep direct connections to a single engine instance. Connection loss after admission can leave billing uncertain. Reconcile in SOC before retrying.
+
+The operational overlay in Agentic_SOC is separate from the earlier evaluation overlays. Require a dedicated read-only key, internal network, disposable tmpfs and no host ports. Readiness checks discovery only. Server acceptance must also test worker startup, timeouts, cancellation, restart and a controlled protected completion. Local evidence covers 14 offline checks, source hashes, stamp generation and a real loopback worker with one mocked SOC provider response. Sealed image construction, credential permissions, resource limits and live providers remain unverified.

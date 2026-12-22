@@ -3,6 +3,9 @@
 </p>
 
 # Hermes Agent ☤
+
+**SOC integration branch** — See the [A05-RC engine and sealed build guide](soc_engine/README.md#a05-rc-operational-mode). The SOC image uses a separate authenticated entrypoint. Upstream installation instructions below describe the standard application.
+
 <p align="center">
   <a href="https://hermes-agent.nousresearch.com/">Hermes Agent</a> | <a href="https://hermes-agent.nousresearch.com/">Hermes Desktop</a>
 </p>
