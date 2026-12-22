@@ -31,8 +31,26 @@ def verify(source_only=False, image=False):
         if (package.replace(".", "-"), pin) not in locked or (not source_only and version(package) != pin):
             raise SystemExit(f"dependency mismatch for {package}")
     if image:
+        if Path(sys.prefix) != Path("/opt/hermes/.venv"):
+            raise SystemExit("unexpected interpreter environment")
+        stamp = json.loads(Path("/opt/hermes/install-stamp.json").read_text())
+        required = {
+            "commit": REVISION,
+            "baseVersion": "1.0.7",
+            "distance": 0,
+            "distribution": "docker",
+            "updateMechanism": "external",
+            "pmRuntime": "/opt/hermes/pm-runtime",
+        }
+        if any(stamp.get(k) != v for k, v in required.items()) or stamp.get("dirty"):
+            raise SystemExit("unexpected installation stamp")
         provenance = json.loads(Path("/etc/hermes/image-provenance.json").read_text(encoding="utf-8"))
-        if provenance.get("revision") != REVISION or provenance.get("deployment_kind") != "image":
+        if (
+            provenance.get("manager") != "docker"
+            or provenance.get("schema") != 1
+            or provenance.get("revision") != REVISION
+            or provenance.get("deployment_kind") != "image"
+        ):
             raise SystemExit("unexpected base image")
     print("verified source pins" if source_only else "verified runtime pins")
 
