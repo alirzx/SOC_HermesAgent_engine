@@ -16,7 +16,7 @@ from .audit import emit
 from .contract import PROFILES, ExecutionRequest, ExecutionResult
 
 
-async def run_worker(request, *, local=False):
+async def run_worker(request, *, local=False, relay=None):
     with tempfile.TemporaryDirectory() as home:
         env = {
             "HOME": home,
@@ -25,8 +25,8 @@ async def run_worker(request, *, local=False):
             "PYTHONPATH": os.pathsep.join(sys.path),
             "PYTHONNOUSERSITE": "1",
         }
-        if local:
-            env["SOC_LOCAL_PIPE"] = "1"
+        if local or relay:
+            env["SOC_LOCAL_PIPE"] = "soc" if relay else "1"
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-B",
@@ -40,13 +40,13 @@ async def run_worker(request, *, local=False):
         )
         try:
             wire = request.model_dump_json().encode()
-            if local:
+            if local or relay:
                 # The worker has no network. Only the parent knows the fixed endpoint.
                 proc.stdin.write(wire + b"\n")
                 await proc.stdin.drain()
                 if await proc.stdout.readline() != b"invoke\n":
                     raise web.HTTPBadGateway()
-                wire = await local_model.infer(request)
+                wire = await relay() if relay else await local_model.infer(request)
             output, _ = await proc.communicate(wire)
             if proc.returncode:
                 raise web.HTTPBadGateway()
@@ -64,9 +64,18 @@ def application(key):
     from gateway.platforms.api_server import APIServerAdapter
 
     local = local_model.enabled()
+    mode = os.getenv("SOC_ENGINE_MODE", "fixture")
+    if mode not in {"fixture", "operational"} or (local and mode != "fixture"):
+        raise ValueError("invalid SOC engine mode")
+    operational = mode == "operational"
+    pending = {}
     adapter = APIServerAdapter(
         PlatformConfig(
-            enabled=True, extra={"key": key, "model_name": local_model.MODEL if local else "fixture-summary"}
+            enabled=True,
+            extra={
+                "key": key,
+                "model_name": local_model.MODEL if local else "soc-provider" if operational else "fixture-summary",
+            },
         )
     )
     # Upstream includes user-controlled headers in its auth warning.
@@ -145,7 +154,60 @@ def application(key):
             await local_model.preflight()
             data["soc_v2"] = {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "local_model": local_model.MODEL}
             data.pop("soc", None)
+        if operational:
+            data["features"] = {"soc_provider": True}
+            data.pop("soc")
+            data["soc_v2"] = {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "provider": "soc"}
         return web.json_response(data)
+
+    async def resume(http):
+        denied = adapter._check_auth(http)
+        if denied is not None:
+            return denied
+        try:
+            result = v2.Result.model_validate_json(await http.read())
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        pair = pending.get(result.attempt_id)
+        if not pair:
+            raise web.HTTPConflict()
+        request, future = pair
+        if future.done() or any(getattr(request, k) != getattr(result, k) for k in v2.Identity.model_fields):
+            raise web.HTTPConflict()
+        usage = result.usage
+        if (
+            result.state != "completed"
+            or usage.input_tokens is None
+            or usage.output_tokens is None
+            or usage.output_tokens > request.options.max_tokens
+        ):
+            raise web.HTTPBadRequest()
+        future.set_result(
+            json.dumps(
+                dict(text=result.text, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+            ).encode()
+            + b"\n"
+        )
+        return web.Response(status=204)
+
+    async def delegated(http, request):
+        stream = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+
+        async def relay():
+            future = asyncio.get_running_loop().create_future()
+            pending[request.attempt_id] = (request, future)
+            try:
+                await stream.prepare(http)
+                await stream.write((str(request.attempt_id) + "\n").encode())
+                return await future
+            finally:
+                pending.pop(request.attempt_id, None)
+
+        result = await run_worker(request, relay=relay)
+        await stream.write(result.model_dump_json().encode())
+        await stream.write_eof()
+        emit("engine", result.state, identity=request, usage=result.usage, error=result.error)
+        return stream
 
     async def turn(http):
         nonlocal remaining
@@ -169,6 +231,10 @@ def application(key):
                 deadline = request.budget.timeout_ms / 1000
         except ValueError:
             raise web.HTTPBadRequest() from None
+        if operational != (http.headers.get("X-SOC-Provider") == "soc") or (
+            operational and not isinstance(request, v2.Attempt)
+        ):
+            raise web.HTTPForbidden()
         if local:
             if not isinstance(request, v2.Attempt) or http.headers.get(local_model.HEADER) != local_model.MODEL:
                 raise web.HTTPForbidden()
@@ -193,6 +259,8 @@ def application(key):
             emit("engine", "admitted", identity=request)
             try:
                 async with asyncio.timeout(deadline):
+                    if operational:
+                        return await delegated(http, request)
                     result = await run_worker(request, local=local)
             except TimeoutError:
                 raise web.HTTPGatewayTimeout() from None
@@ -201,6 +269,8 @@ def application(key):
         emit("engine", result.state, identity=request, started=started, usage=result.usage, error=result.error)
         return web.Response(text=result.model_dump_json(), content_type="application/json")
 
+    if operational:
+        app.router.add_post("/v1/soc/result", resume)
     app.router.add_get("/v1/capabilities", capabilities)
     app.router.add_post("/v1/soc/execute", turn)
     return app

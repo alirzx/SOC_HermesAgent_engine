@@ -21,6 +21,13 @@ def main():
         caps = json.load(response)
     if caps.get("auth") != {"type": "bearer", "required": True}:
         raise ValueError
+    if os.getenv("SOC_ENGINE_MODE") == "operational":
+        if (
+            caps.get("soc_v2") != {"version": v2.VERSION, "profiles": sorted(v2.PROFILES), "provider": "soc"}
+            or "soc" in caps
+        ):
+            raise ValueError
+        return
     if local_model.enabled():
         if (
             caps.get("soc_v2")

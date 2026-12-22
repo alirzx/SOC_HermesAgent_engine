@@ -32,14 +32,16 @@ class FixtureAgent(AIAgent):
         v2 = isinstance(request, Attempt)
         self.policy = None if v2 else PROFILES[request.profile]
         self.calls = self.echoes = 0
-        self.system = "\n\n".join(
-            m.content for m in (request.messages[:2] if v2 else request.messages[:-1])
-        )
+        self.system = "\n\n".join(m.content for m in (request.messages[:2] if v2 else request.messages[:-1]))
         super().__init__(
             provider="custom",
             base_url="http://127.0.0.1:1/v1",
             api_key="fixture",
-            model=MODEL if v2 and os.getenv("SOC_LOCAL_PIPE") else "fixture-" + request.role,
+            model="soc-" + request.role
+            if os.getenv("SOC_LOCAL_PIPE") == "soc"
+            else MODEL
+            if v2 and os.getenv("SOC_LOCAL_PIPE")
+            else "fixture-" + request.role,
             max_iterations=1 if v2 else self.policy.attempts,
             enabled_toolsets=[],
             skip_memory=True,
@@ -50,8 +52,7 @@ class FixtureAgent(AIAgent):
             request_overrides={"temperature": request.options.temperature}
             if request.options.temperature is not None
             else {},
-            run_budget_seconds=(request.timeout_ms if v2 else request.budget.timeout_ms)
-            / 1000,
+            run_budget_seconds=(request.timeout_ms if v2 else request.budget.timeout_ms) / 1000,
         )
         self._api_max_retries = 1
         # Upstream also has a separate recovery ladder after ordinary retries.
@@ -114,8 +115,7 @@ class FixtureAgent(AIAgent):
             or api_kwargs["model"] != self.model
             or api_kwargs.get("max_tokens") != self.request.options.max_tokens
             or api_kwargs.get("temperature") != 0
-            or [t["function"]["name"] for t in api_kwargs.get("tools", [])]
-            != sorted(self.valid_tool_names)
+            or [t["function"]["name"] for t in api_kwargs.get("tools", [])] != sorted(self.valid_tool_names)
         ):
             raise Rejected("invalid")
         self.calls += 1
@@ -139,9 +139,7 @@ class FixtureAgent(AIAgent):
                     ],
                 }
             else:
-                if messages[-1]["role"] != "tool" or json.loads(
-                    messages[-1]["content"]
-                ) != {"echo": "fixture"}:
+                if messages[-1]["role"] != "tool" or json.loads(messages[-1]["content"]) != {"echo": "fixture"}:
                     raise Rejected("tool")
                 message["content"] = "Echo verified"
         return ChatCompletion(
@@ -152,9 +150,7 @@ class FixtureAgent(AIAgent):
             choices=[
                 {
                     "index": 0,
-                    "finish_reason": "tool_calls"
-                    if "tool_calls" in message
-                    else "stop",
+                    "finish_reason": "tool_calls" if "tool_calls" in message else "stop",
                     "message": message,
                 }
             ],
