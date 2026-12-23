@@ -59,7 +59,7 @@ def synthetic_text(request):
                 }
             )
 
-    if profile in ("auto", "specialist"):
+    if profile in ("auto", "specialist", "identity", "cloud", "phishing", "insider"):
         return '{"verdict":"true_positive","confidence":0.55,"rationale":"Synthetic fixture only."}'
     if profile == "registry":
         return '{"classification":"synthetic","confidence":0.55}'
@@ -67,7 +67,9 @@ def synthetic_text(request):
         return '{"action":"conclude","output":{}}'
     if profile == "planner":
         return '{"action":"insufficient_evidence"}'
-    if profile in ("assessment", "forensic", "advisory", "siem"):
+    if profile == "siem":
+        return json.dumps({"summary": "Synthetic plan", "searches": [{"query": "index=fixture host=synthetic"}]})
+    if profile in ("assessment", "forensic", "advisory"):
         return json.dumps({"summary": "Synthetic assessment", "confidence": 0.55, "searches": []})
     if profile == "persian":
         return "# گزارش رخداد آزمایشی"
