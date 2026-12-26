@@ -1,0 +1,35 @@
+name: SOC engine
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protected-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        id: pm
+        with:
+          extras: '[]'
+      - name: Verify source locks and protected execution offline
+        env:
+          VENV: ${{ steps.pm.outputs.venv }}
+        run: |
+          set -eu
+          : "${VENV:?missing locked environment}"
+          py="$VENV/bin/python"
+          "$py" -B -m soc_engine.verify_build --source-only
+          home=$(mktemp -d)
+          for suite in checks check_runs; do
+            env -i HOME="$home" HERMES_HOME="$home/$suite" PATH=/usr/bin:/bin \
+              "$py" -B -m "soc_engine.$suite"
+          done

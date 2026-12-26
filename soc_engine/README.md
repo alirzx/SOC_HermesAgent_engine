@@ -39,7 +39,7 @@ verify_build.py checks the exact upstream project and lock hashes, six Linux pin
 set -eu
 H=$PWD
 PIN=364f6582025d4c9c85690e1030924699f175b02d
-git diff --exit-code "$PIN" HEAD -- . ':(exclude)soc_engine' ':(exclude)README.md'
+git diff --exit-code "$PIN" HEAD -- . ':(exclude)soc_engine' ':(exclude)README.md' ':(exclude).github/workflows/soc-engine.yml'
 python3.14 -B -m soc_engine.verify_build --source-only
 umask 077
 D=$(mktemp -d)
@@ -129,3 +129,5 @@ The operational overlay in Agentic_SOC is separate from the earlier evaluation o
 ## A05.1 and A05.2 contract
 
 Require byte parity with Agentic_SOC via its scripts/check_engine_contract.py --hermes PATH. The V2 catalog has 27 entries including the legacy specialist slot. Require explicit workspace, profile and role selection in SOC. One protected nonstreaming turn per attempt, including projected copilot history when allowed. SOC owns prompts, business validation, tools, retry decisions and provider credentials. Keep streaming on the native path. Never retry a lost provider result on the basis of readiness alone. See the SOC A05-workloads matrix for scope. The sealed build procedure above still applies. Synthetic worker checks do not certify a production image or provider.
+
+Require the SOC engine / protected-runtime job on main and pull requests. It uses the locked PM core environment, source pin checks, offline worker checks and stock loopback Runs tests. Sealed image verification remains separate.
