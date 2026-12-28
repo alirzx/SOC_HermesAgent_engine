@@ -177,14 +177,15 @@ def application(key):
         usage = result.usage
         if (
             result.state != "completed"
-            or usage.input_tokens is None
-            or usage.output_tokens is None
+            or not usage.input_tokens
+            or not usage.output_tokens
             or usage.output_tokens > request.options.max_tokens
         ):
             raise web.HTTPBadRequest()
         future.set_result(
             json.dumps(
-                dict(text=result.text, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+                dict(text=result.text, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                     cached_tokens=usage.cached_tokens, reasoning_tokens=usage.reasoning_tokens)
             ).encode()
             + b"\n"
         )

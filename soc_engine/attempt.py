@@ -169,6 +169,8 @@ def execute(request: Attempt):
             attempts=agent.calls,
             input_tokens=agent.reported["input_tokens"] if agent.reported else None,
             output_tokens=agent.reported["output_tokens"] if agent.reported else None,
+            cached_tokens=agent.reported.get("cached_tokens") if agent.reported else None,
+            reasoning_tokens=agent.reported.get("reasoning_tokens") if agent.reported else None,
             auxiliary_calls=0,
             tool_calls=0,
         ),
