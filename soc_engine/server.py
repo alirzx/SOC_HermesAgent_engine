@@ -191,23 +191,27 @@ def application(key):
         )
         return web.Response(status=204)
 
-    async def delegated(http, request):
+    async def delegated(http, request, started):
         stream = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
 
         async def relay():
+            emit("engine", "worker_ready", identity=request, started=started, retries=0)
             future = asyncio.get_running_loop().create_future()
             pending[request.attempt_id] = (request, future)
             try:
                 await stream.prepare(http)
                 await stream.write((str(request.attempt_id) + "\n").encode())
-                return await future
+                relay_start = time.monotonic()
+                response = await future
+                emit("engine", "relay_completed", identity=request, started=relay_start, retries=0)
+                return response
             finally:
                 pending.pop(request.attempt_id, None)
 
         result = await run_worker(request, relay=relay)
         await stream.write(result.model_dump_json().encode())
         await stream.write_eof()
-        emit("engine", result.state, identity=request, usage=result.usage, error=result.error)
+        emit("engine", result.state, identity=request, started=started, retries=0, usage=result.usage, error=result.error)
         return stream
 
     async def turn(http):
@@ -261,7 +265,7 @@ def application(key):
             try:
                 async with asyncio.timeout(deadline):
                     if operational:
-                        return await delegated(http, request)
+                        return await delegated(http, request, started)
                     result = await run_worker(request, local=local)
             except TimeoutError:
                 raise web.HTTPGatewayTimeout() from None
